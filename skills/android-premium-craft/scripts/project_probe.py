@@ -16,6 +16,8 @@ MAX_SCAN = 4000  # cap for source counting in large monorepos
 SKIP_DIRS = {'.git', '.gradle', '.idea', 'build', 'node_modules', '.cxx', 'out'}
 BUILD_FILES = ('build.gradle.kts', 'build.gradle', 'app/build.gradle.kts', 'app/build.gradle',
                'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties')
+# Latest stable Compose BOM known when this skill was last updated; review when Google Maven advances.
+COMPOSE_BOM_KNOWN_STABLE = '2026.12.00'
 
 
 def _walk(root: Path, pattern: str, limit: int):
@@ -108,6 +110,26 @@ def _first_int(text: str, *names: str) -> list[int]:
     return found
 
 
+def compose_bom_assessment(bom: str) -> tuple[str, str | None]:
+    if not bom or bom == 'unknown':
+        return 'unknown', None
+    parsed = parse_version(bom)
+    if parsed is None:
+        return 'unknown', None
+    if re.search(r'-(?:alpha|beta|rc)\d*(?:\b|$)', bom, re.I):
+        return (
+            'prerelease',
+            f'Compose BOM {bom} is a prerelease; latest known stable is {COMPOSE_BOM_KNOWN_STABLE}.',
+        )
+    known = parse_version(COMPOSE_BOM_KNOWN_STABLE)
+    if known is not None and parsed < known:
+        return (
+            'outdated',
+            f'Compose BOM {bom} is older than known stable {COMPOSE_BOM_KNOWN_STABLE}.',
+        )
+    return 'current', None
+
+
 def versions(configs: dict[str, str]) -> dict:
     allt = '\n'.join(configs.values())
     catalog = configs.get('gradle/libs.versions.toml', '')
@@ -122,9 +144,13 @@ def versions(configs: dict[str, str]) -> dict:
         sdk[label] = sorted(set(values)) or 'unknown'
     bom = re.search(r'compose-bom:([\d.]+(?:-[\w]+)?)', allt)
     m3 = re.search(r'material3(?:-android)?:([\d.]+(?:-[\w]+)?)', allt)
+    compose_bom = (bom.group(1) if bom else _catalog_value(catalog, 'composeBom', 'compose-bom', 'androidx-compose-bom')) or 'unknown'
+    bom_status, bom_warning = compose_bom_assessment(compose_bom)
     return {
         **sdk,
-        'compose_bom': (bom.group(1) if bom else _catalog_value(catalog, 'composeBom', 'compose-bom', 'androidx-compose-bom')) or 'unknown',
+        'compose_bom': compose_bom,
+        'compose_bom_status': bom_status,
+        'compose_bom_warning': bom_warning,
         'material3': (m3.group(1) if m3 else _catalog_value(catalog, 'material3', 'composeMaterial3', 'compose-material3', 'androidx-material3')) or 'unknown (often via BOM)',
         'kotlin': _catalog_value(catalog, 'kotlin', 'kotlinVersion') or (
             (re.search(r'org\.jetbrains\.kotlin\.\w+["\']\)?\s*version\s*["\']([\w.\-]+)', allt) or [None, None])[1]) or 'unknown',
@@ -227,8 +253,10 @@ def markdown(result: dict) -> str:
     lines = ['# Android project probe - report only', '', f"Root: `{result['root']}`", '',
              f"**Toolkit:** {t['verdict']} ({t['files_with_composables']} Kotlin files with composables, {t['xml_layouts']} XML layouts)",
              f"**SDK:** compile {v['compileSdk']} | target {v['targetSdk']} | min {v['minSdk']}",
-             f"**Compose BOM:** {v['compose_bom']} | **Material 3:** {v['material3']} | **Kotlin:** {v['kotlin']}", '',
-             '## AGP version candidates', '']
+             f"**Compose BOM:** {v['compose_bom']} | **Material 3:** {v['material3']} | **Kotlin:** {v['kotlin']}",]
+    if v.get('compose_bom_warning'):
+        lines.append(f"**Compose BOM warning:** {v['compose_bom_warning']}")
+    lines += ['', '## AGP version candidates', '']
     for item in result['agp_version_candidates']:
         lines.append(f"- `{item['version']}` in `{item['file']}` ({item['origin']})")
     if not result['agp_version_candidates']:
