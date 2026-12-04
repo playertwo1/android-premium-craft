@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / 'evals' / 'fixtures' / 'sloppy-app'
+DEMO_FIXTURE = ROOT / 'evals' / 'fixtures' / 'demo-app'
 
 
 def load(name):
@@ -63,6 +64,77 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(report['libraries']['roborazzi'])
         self.assertTrue(report['manifest']['resizeableActivity_false'])
         self.assertTrue(any('SDK 36+' in m for m in report['mandates']))
+
+    def test_outdated_compose_bom_warns_in_json_and_markdown(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'app').mkdir()
+            (root / 'app' / 'build.gradle.kts').write_text(
+                'dependencies { implementation(platform("androidx.compose:compose-bom:2024.09.00")) }',
+                encoding='utf-8',
+            )
+            report = probe.probe(root)
+            self.assertEqual(report['versions']['compose_bom'], '2024.09.00')
+            self.assertEqual(report['versions']['compose_bom_status'], 'outdated')
+            warning = report['versions']['compose_bom_warning']
+            self.assertIsNotNone(warning)
+            self.assertIn('2024.09.00', warning)
+            self.assertIn(probe.COMPOSE_BOM_KNOWN_STABLE, warning)
+            md = probe.markdown(report)
+            self.assertIn(warning, md)
+
+    def test_current_compose_bom_does_not_warn(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'app').mkdir()
+            (root / 'app' / 'build.gradle.kts').write_text(
+                f'dependencies {{ implementation(platform("androidx.compose:compose-bom:{probe.COMPOSE_BOM_KNOWN_STABLE}")) }}',
+                encoding='utf-8',
+            )
+            report = probe.probe(root)
+            self.assertEqual(report['versions']['compose_bom'], probe.COMPOSE_BOM_KNOWN_STABLE)
+            self.assertEqual(report['versions']['compose_bom_status'], 'current')
+            self.assertIsNone(report['versions']['compose_bom_warning'])
+            self.assertNotIn('Compose BOM warning:', probe.markdown(report))
+
+    def test_missing_compose_bom_is_unknown_without_warning(self):
+        with tempfile.TemporaryDirectory() as td:
+            report = probe.probe(Path(td))
+            self.assertEqual(report['versions']['compose_bom'], 'unknown')
+            self.assertEqual(report['versions']['compose_bom_status'], 'unknown')
+            self.assertIsNone(report['versions']['compose_bom_warning'])
+            self.assertNotIn('Compose BOM warning:', probe.markdown(report))
+
+    def test_catalog_outdated_compose_bom_warns(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'gradle').mkdir()
+            (root / 'gradle' / 'libs.versions.toml').write_text(
+                'composeBom = "2024.09.00"\n',
+                encoding='utf-8',
+            )
+            report = probe.probe(root)
+            self.assertEqual(report['versions']['compose_bom'], '2024.09.00')
+            self.assertEqual(report['versions']['compose_bom_status'], 'outdated')
+            self.assertIn('2024.09.00', report['versions']['compose_bom_warning'])
+
+    def test_prerelease_compose_bom_is_not_marked_current(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'app').mkdir()
+            (root / 'app' / 'build.gradle.kts').write_text(
+                'dependencies { implementation(platform("androidx.compose:compose-bom:2027.01.00-alpha01")) }',
+                encoding='utf-8',
+            )
+            report = probe.probe(root)
+            self.assertEqual(report['versions']['compose_bom_status'], 'prerelease')
+            self.assertIsNotNone(report['versions']['compose_bom_warning'])
+
+    def test_demo_app_fixture_uses_current_compose_bom(self):
+        report = probe.probe(DEMO_FIXTURE)
+        self.assertEqual(report['versions']['compose_bom'], probe.COMPOSE_BOM_KNOWN_STABLE)
+        self.assertEqual(report['versions']['compose_bom_status'], 'current')
+        self.assertIsNone(report['versions']['compose_bom_warning'])
 
 
 class GateTests(unittest.TestCase):
